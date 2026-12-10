@@ -17,7 +17,10 @@
   "destination_account_name",
   "transaction_reference",
   "section_break_j1dqq",
-  "reference_document"
+  "reference_document",
+  "virtual_wallet",
+  "pin_verified_by",
+  "pin_verified_at"
  ],
  "fields": [
   {
@@ -76,13 +79,33 @@
    "label": "Reference Document"
   },
   {
+   "fieldname": "virtual_wallet",
+   "fieldtype": "Link",
+   "label": "Virtual Wallet",
+   "options": "Virtual Wallet",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pin_verified_by",
+   "fieldtype": "Data",
+   "label": "PIN Verified By",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pin_verified_at",
+   "fieldtype": "Datetime",
+   "label": "PIN Verified At",
+   "read_only": 1
+  },
+  {
    "fieldname": "section_break_j1dqq",
    "fieldtype": "Section Break"
   }
  ],
  "index_web_pages_for_search": 1,
+ "is_submittable": 1,
  "links": [],
- "modified": "2025-09-01 10:18:34.179321",
+ "modified": "2026-12-09 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purpledove Payment",
  "name": "Virtual Payment",
@@ -98,6 +121,7 @@
    "report": 1,
    "role": "System Manager",
    "share": 1,
+   "submit": 1,
    "write": 1
   }
  ],

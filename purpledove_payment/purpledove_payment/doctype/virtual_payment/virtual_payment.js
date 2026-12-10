@@ -3,14 +3,24 @@
 
 frappe.ui.form.on('Virtual Payment', {
     refresh: function(frm) {
-        // Only show Make Payment button if no transaction reference exists (payment hasn't been made)
-        if (frm.doc.destination_account_number && !frm.doc.transaction_reference) {
+        // Only show Make Payment button on a DRAFT (docstatus 0) that has a
+        // destination account and hasn't been transferred yet
+        if (frm.doc.docstatus === 0 && frm.doc.destination_account_number && !frm.doc.transaction_reference) {
             frm.add_custom_button(__("Make Virtual Payment"), () => {
                 frm.events.make_payment(frm);
             }).css({ fontWeight: "800" });
         }
-        
-        // Add status check button if transaction reference exists
+
+        // Show approval status headline for authorized drafts
+        if (frm.doc.docstatus === 0 && frm.doc.pin_verified_at) {
+            const verified_by = frm.doc.pin_verified_by || "";
+            frm.dashboard.set_headline(
+                __("Authorized with PIN by {0} — awaiting approval. A System Manager must submit this payment for the transfer to go through.", [verified_by]),
+                "orange"
+            );
+        }
+
+        // Add status check button if transaction reference exists (transfer was executed)
         if (frm.doc.transaction_reference) {
             frm.add_custom_button(__("Check Transaction Status"), () => {
                 frm.events.check_transaction_status(frm, frm.doc.transaction_reference);
@@ -213,10 +223,10 @@ frappe.ui.form.on('Virtual Payment', {
                     `
                 }
             ],
-            primary_action_label: __('Verify & Process Payment'),
+            primary_action_label: __('Verify & Save as Draft'),
             primary_action: () => {
                 const pin = pin_dialog.get_value('transaction_pin');
-                
+
                 if (!frm.events.validate_pin_format(pin)) {
                     frappe.msgprint({
                         title: __('Invalid PIN'),
@@ -225,7 +235,7 @@ frappe.ui.form.on('Virtual Payment', {
                     });
                     return;
                 }
-                
+
                 frm.events.verify_pin_and_process(frm, pin, pin_dialog, selected_wallet);
             },
             secondary_action_label: __('Change Wallet'),
@@ -285,10 +295,10 @@ frappe.ui.form.on('Virtual Payment', {
                             indicator: 'red',
                             message: __('Incorrect PIN for the selected wallet. Please try again.')
                         });
-                        
-                        pin_dialog.set_primary_action(__('Verify & Process Payment'));
+
+                        pin_dialog.set_primary_action(__('Verify & Save as Draft'));
                         pin_dialog.$wrapper.find('.btn-primary').prop('disabled', false);
-                        
+
                         const pin_field = pin_dialog.get_field('transaction_pin');
                         pin_field.set_value('');
                         pin_field.$input.focus();
@@ -321,10 +331,10 @@ frappe.ui.form.on('Virtual Payment', {
             indicator: 'red',
             message: __('Incorrect PIN. Please try again.')
         });
-        
-        pin_dialog.set_primary_action(__('Verify & Process Payment'));
+
+        pin_dialog.set_primary_action(__('Verify & Save as Draft'));
         pin_dialog.$wrapper.find('.btn-primary').prop('disabled', false);
-        
+
         const pin_field = pin_dialog.get_field('transaction_pin');
         pin_field.set_value('');
         pin_field.$input.focus();
@@ -333,18 +343,18 @@ frappe.ui.form.on('Virtual Payment', {
     process_payment: function(frm, pin, selected_wallet) {
         frappe.call({
             doc: frm.doc,
-            method: "make_virtual_payment",
-            args: { 
+            method: "authorize_payment",
+            args: {
                 transaction_pin: pin,
                 virtual_wallet: selected_wallet  // Fixed: Changed from 'wallet' to 'virtual_wallet'
             },
             freeze: true,
-            freeze_message: __("Processing Virtual Payment...")
+            freeze_message: __("Verifying PIN and saving payment as draft...")
         }).then(r => {
             const response = r.message;
-            
+
             if (response?.success === true) {
-                frm.events.handle_payment_success(frm, response);
+                frm.events.handle_authorization_success(frm, response);
             } else if (/insufficient/i.test(response?.error || response?.message || "")) {
                 // Covers both our local "Insufficient Funds" and the gateway's
                 // "Insufficient wallet balance" operational error.
@@ -353,76 +363,48 @@ frappe.ui.form.on('Virtual Payment', {
                 frm.events.handle_payment_error(frm, response);
             }
         }).catch(error => {
-            console.error("Payment processing error:", error);
+            console.error("Payment authorization error:", error);
             frappe.msgprint({
                 title: __("System Error"),
                 indicator: "red",
-                message: __("An error occurred while processing payment.")
+                message: __("An error occurred while authorizing the payment.")
             });
         });
     },
 
-    handle_payment_success: function(frm, response) {
-        let message = __("Transfer completed successfully!");
-        
-        if (response.new_balance !== undefined) {
-            message += `<br><br>${__("New wallet balance:")} ₦${response.new_balance.toLocaleString()}`;
-        }
-        
-        if (response.transaction_data?.transactionReference) {
-            message += `<br>${__("Transaction Reference:")} ${response.transaction_data.transactionReference}`;
-        }
-        
+    handle_authorization_success: function(frm, response) {
+        // The payment is now a DRAFT awaiting System Manager approval —
+        // no transfer has happened yet.
         const success_dialog = new frappe.ui.Dialog({
-            title: __("Payment Successful"),
+            title: __("Payment Saved as Draft"),
             fields: [{
                 fieldtype: 'HTML',
                 fieldname: 'success_message',
                 options: `
                     <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 48px; color: #28a745; margin-bottom: 10px;">
-                            <i class="fa fa-check-circle"></i>
+                        <div style="font-size: 48px; color: #ff9800; margin-bottom: 10px;">
+                            <i class="fa fa-hourglass-half"></i>
                         </div>
                         <div style="font-size: 16px; color: #666;">
-                            ${message}
+                            ${__("Payment verified and saved as DRAFT.")}<br><br>
+                            ${__("No money has left the wallet yet. A System Manager must <b>submit</b> this payment for the transfer to go through.")}
                         </div>
                     </div>
                 `
             }],
-            primary_action_label: __('Check Status'),
+            primary_action_label: __('Go to Payment List'),
             primary_action: () => {
-                success_dialog.hide();
-                if (response.transaction_data?.transactionReference) {
-                    frm.events.check_transaction_status(frm, response.transaction_data.transactionReference);
-                } else {
-                    frappe.msgprint(__('Transaction reference not available'));
-                }
-            },
-            secondary_action_label: __('Go to Payment List'),
-            secondary_action: () => {
                 success_dialog.hide();
                 frappe.set_route('List', 'Virtual Payment');
             }
         });
-        
+
         success_dialog.show();
-        
-        // Store transaction reference for later status checks
-        if (response.transaction_data?.transactionReference) {
-            frm.set_value('transaction_reference', response.transaction_data.transactionReference);
-        }
-        
-        // Add status check button to form after successful payment
-        frm.add_custom_button(__("Check Transaction Status"), () => {
-            const transaction_ref = frm.doc.transaction_reference || response.transaction_data?.transactionReference;
-            if (transaction_ref) {
-                frm.events.check_transaction_status(frm, transaction_ref);
-            } else {
-                frappe.msgprint(__('No transaction reference available'));
-            }
-        }).css({ fontWeight: "600", backgroundColor: "#17a2b8", color: "white" });
-        
-        // Auto-navigate after 10 seconds (increased time)
+
+        // Reload the form so the authorization fields and draft state show up
+        frm.reload_doc();
+
+        // Auto-navigate after 10 seconds
         setTimeout(() => {
             if (success_dialog.display) {
                 success_dialog.hide();

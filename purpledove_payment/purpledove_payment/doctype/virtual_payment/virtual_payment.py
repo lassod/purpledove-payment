@@ -7,7 +7,7 @@ import time
 import requests
 import frappe
 from frappe.model.document import Document
-from frappe.utils import get_site_name, flt, fmt_money
+from frappe.utils import get_site_name, flt, fmt_money, now_datetime
 
 # Load environment variables from .env file
 try:
@@ -235,25 +235,27 @@ class VirtualPayment(Document):
             }
     
     # ========== Payment Processing ==========
-    
+
     @frappe.whitelist(allow_guest=True, xss_safe=True)
-    def make_virtual_payment(self, transaction_pin=None, virtual_wallet=None):
+    def authorize_payment(self, transaction_pin=None, virtual_wallet=None):
         """
-        Process virtual payment with balance validation
-        
+        Verify the transaction PIN and save this payment as a DRAFT.
+
+        No transfer happens here. The money only moves when a user with the
+        System Manager role submits the document (see on_submit -> execute_payment).
+
         Args:
             transaction_pin: PIN for transaction authorization
             virtual_wallet: Selected virtual wallet for the payment
-            
+
         Returns:
-            dict: Payment processing result
+            dict: Authorization result
         """
         try:
-            # Use the provided virtual wallet or fall back to document's virtual wallet
+            # Use the provided virtual wallet or fall back to the first available
             if virtual_wallet:
                 payment_wallet = virtual_wallet
             else:
-                # Get the first available virtual wallet
                 wallet_list = frappe.get_list("Virtual Wallet", limit=1)
                 if not wallet_list:
                     return {
@@ -261,95 +263,170 @@ class VirtualPayment(Document):
                         "error": "No virtual wallets found. Please create a virtual wallet first."
                     }
                 payment_wallet = wallet_list[0].name
-            
-            
+
+            # The beneficiary must have been verified before authorization
+            if not self.destination_account_name:
+                return {
+                    "success": False,
+                    "error": (
+                        "Destination account has not been verified yet. "
+                        "Save the payment first so the account name can be verified, then try again."
+                    )
+                }
+
             # Step 1: Verify transaction PIN first
             if not transaction_pin:
                 return {
                     "success": False,
                     "error": "Transaction PIN is required for payment authorization"
                 }
-            
+
             pin_verification = self.verify_transaction_pin(payment_wallet, transaction_pin)
             if not pin_verification["success"]:
                 return pin_verification
-            
-            # Step 2: Validate balance for the specific virtual wallet
+
+            # Step 2: Validate balance early so obviously unpayable drafts
+            # are rejected at authorization time
             validation_result = self.validate_balance_for_wallet(payment_wallet)
             if not validation_result["success"]:
                 return validation_result
-            
-            # Extract validated data
-            current_balance = validation_result["current_balance"]
-            payment_amount = validation_result["payment_amount"]
-            wallet_doc = validation_result["wallet_doc"]
-            account_number = validation_result["account_number"]
-            
-            # Step 3: Get bearer token
-            bearer_token = self._get_bearer_token()
-            if not bearer_token:
-                return {"success": False, "error": "Bearer token not found"}
-            
-            # Step 4: Get bank code
+
+            # Step 3: Stamp the authorization and save as draft.
+            # docstatus stays 0 (Draft) — the transfer only happens on submit.
+            self.virtual_wallet = payment_wallet
+            self.pin_verified_by = frappe.session.user
+            self.pin_verified_at = now_datetime()
+            self.save()
+
+            return {
+                "success": True,
+                "message": (
+                    f"Payment authorized and saved as DRAFT for {fmt_money(flt(self.amount), currency='NGN')} "
+                    f"from virtual wallet {payment_wallet}. "
+                    "It will only be executed when a System Manager submits it."
+                ),
+                "wallet_used": payment_wallet,
+                "docstatus": self.docstatus
+            }
+
+        except Exception as e:
+            frappe.log_error(message=f"Payment Authorization Error: {str(e)}", title="VirtualPayment Authorization Error")
+            return {
+                "success": False,
+                "error": f"Authorization error: {str(e)}"
+            }
+
+    def on_submit(self):
+        """
+        Execute the actual transfer. This is the only path that moves money.
+
+        Submit is restricted to roles with submit permission on this doctype
+        (System Manager). If the transfer fails, raising here rolls the whole
+        submit back, so the document stays a Draft and can be retried.
+        """
+        if not self.virtual_wallet or not self.pin_verified_at:
+            frappe.throw(
+                "This payment was never authorized with a transaction PIN, "
+                "so it cannot be submitted. Complete the payment authorization flow first."
+            )
+
+        result = self.execute_payment()
+        if not result.get("success"):
+            # Roll the submit back — document remains a Draft
+            frappe.throw(
+                f"Transfer failed, so the payment remains a draft. Reason: {result.get('error')}"
+            )
+
+    def execute_payment(self):
+        """
+        Execute the actual transfer via BuyPower MFB. Called ONLY from on_submit.
+
+        Re-validates the wallet balance at submit time (the balance may have
+        changed since the draft was authorized), then performs the transfer,
+        updates the wallet balance and creates the Transaction History record.
+
+        Returns:
+            dict: {"success": bool, ...} — a False result makes on_submit throw
+            and keeps the document as a draft.
+        """
+        payment_wallet = self.virtual_wallet
+
+        # Step 1: Re-validate balance for the authorized wallet at submit time
+        validation_result = self.validate_balance_for_wallet(payment_wallet)
+        if not validation_result["success"]:
+            return validation_result
+
+        current_balance = validation_result["current_balance"]
+        payment_amount = validation_result["payment_amount"]
+        wallet_doc = validation_result["wallet_doc"]
+        account_number = validation_result["account_number"]
+
+        # Step 2: Get bearer token
+        bearer_token = self._get_bearer_token()
+        if not bearer_token:
+            return {"success": False, "error": "Bearer token not found"}
+
+        # Step 3: Get bank code
+        try:
+            bank_code = self._get_bank_code(self.destination_bank)
+        except Exception:
+            return {"success": False, "error": "Bank code not found"}
+
+        # Step 4: Process payment
+        payment_result = self._process_payment_request(
+            bearer_token, bank_code, payment_amount, account_number
+        )
+
+        if not payment_result["success"]:
+            return payment_result
+
+        # Step 5: Update virtual wallet balance
+        new_balance = self._update_specific_wallet_balance(
+            wallet_doc, current_balance, payment_amount
+        )
+
+        # Step 6: Create transaction history record
+        # BuyPower MFB returns "reference" (fallback to legacy key).
+        transaction_ref = (
+            payment_result["response_data"].get("reference")
+            or payment_result["response_data"].get("transactionReference")
+        )
+        if transaction_ref:
+            # Save transaction reference to document
+            doc = frappe.get_doc(self.doctype, self.name)
+            doc.db_set('transaction_reference', transaction_ref, commit=True)
+
+            # The BuyPower transfer response does not echo the source, so
+            # record the paying wallet's account number ourselves. This is
+            # what the webhook uses to reverse balance on a failed transfer.
+            response_data = payment_result["response_data"]
+            response_data.setdefault("source", {})["accountNumber"] = account_number
+
+            # Create transaction history record. The transfer has already been
+            # accepted at this point, so a history failure must NOT fail the
+            # submit (the daily reconciliation and webhooks recover the drift).
             try:
-                bank_code = self._get_bank_code(self.destination_bank)
-            except Exception:
-                return {"success": False, "error": "Bank code not found"}
-            
-            # Step 5: Process payment
-            payment_result = self._process_payment_request(
-                bearer_token, bank_code, payment_amount, account_number
-            )
-            
-            if not payment_result["success"]:
-                return payment_result
-            
-            # Step 6: Update virtual wallet balance
-            new_balance = self._update_specific_wallet_balance(
-                wallet_doc, current_balance, payment_amount
-            )
-            
-            # Step 7: Create transaction history record
-            # BuyPower MFB returns "reference" (fallback to legacy key).
-            transaction_ref = (
-                payment_result["response_data"].get("reference")
-                or payment_result["response_data"].get("transactionReference")
-            )
-            if transaction_ref:
-                # Save transaction reference to document
-                doc = frappe.get_doc(self.doctype, self.name)
-                doc.db_set('transaction_reference', transaction_ref, commit=True)
-
-                # The BuyPower transfer response does not echo the source, so
-                # record the paying wallet's account number ourselves. This is
-                # what the webhook uses to reverse balance on a failed transfer.
-                response_data = payment_result["response_data"]
-                response_data.setdefault("source", {})["accountNumber"] = account_number
-
-                # Create transaction history record
                 from purpledove_payment.purpledove_payment.doctype.transaction_history.transaction_history import TransactionHistory
                 TransactionHistory.create_transaction_record(
                     response_data,
                     self.name
                 )
-            
-            return {
-                "success": True,
-                "message": (
-                    f"Transfer of {fmt_money(payment_amount, currency='NGN')} completed successfully from virtual wallet {payment_wallet}. "
-                    f"New balance: {fmt_money(new_balance, currency='NGN')}"
-                ),
-                "new_balance": new_balance,
-                "transaction_data": payment_result["response_data"],
-                "wallet_used": payment_wallet
-            }
-            
-        except Exception as e:
-            frappe.log_error(message=f"Payment Error: {str(e)}", title="VirtualPayment Error")
-            return {
-                "success": False,
-                "error": f"Payment error: {str(e)}"
-            }
+            except Exception as e:
+                frappe.log_error(
+                    message=f"Transfer {transaction_ref} succeeded but Transaction History could not be created: {str(e)}",
+                    title="VirtualPayment History Error",
+                )
+
+        return {
+            "success": True,
+            "message": (
+                f"Transfer of {fmt_money(payment_amount, currency='NGN')} completed successfully from virtual wallet {payment_wallet}. "
+                f"New balance: {fmt_money(new_balance, currency='NGN')}"
+            ),
+            "new_balance": new_balance,
+            "transaction_data": payment_result["response_data"],
+            "wallet_used": payment_wallet
+        }
     
     def validate_balance_for_wallet(self, wallet_name):
         """

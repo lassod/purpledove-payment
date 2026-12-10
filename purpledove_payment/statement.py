@@ -61,8 +61,16 @@ def build_html(wallet, rows, from_date, to_date):
 
     closing = rows[-1] if rows else {}
     opening = rows[0] if rows else {}
-    total_debit = sum(flt_or_zero(r.get("debit")) for r in rows[1:-1]) if len(rows) > 2 else 0
-    total_credit = sum(flt_or_zero(r.get("credit")) for r in rows[1:-1]) if len(rows) > 2 else 0
+    # The reconciliation row absorbs any drift between the transaction log and
+    # the actual wallet balance; it is an adjustment, not a transaction, so it
+    # must not inflate the debit/credit totals.
+    is_recon = lambda r: str(r.get("description") or "").startswith("Balance Reconciliation")
+    txn_rows = [r for r in rows[1:-1] if not is_recon(r)] if len(rows) > 2 else []
+    total_debit = sum(flt_or_zero(r.get("debit")) for r in txn_rows)
+    total_credit = sum(flt_or_zero(r.get("credit")) for r in txn_rows)
+    recon_adjustment = sum(
+        flt_or_zero(r.get("credit")) - flt_or_zero(r.get("debit")) for r in rows if is_recon(r)
+    )
 
     return f"""
 <!DOCTYPE html>
@@ -123,6 +131,7 @@ def build_html(wallet, rows, from_date, to_date):
     <td><div class="k">Total Debits</div><div class="v">{fmt_money(total_debit, currency=cur)}</div></td>
     <td><div class="k">Total Credits</div><div class="v">{fmt_money(total_credit, currency=cur)}</div></td>
     <td><div class="k">Closing Balance</div><div class="v">{fmt_money(closing.get('balance') or 0, currency=cur)}</div></td>
+    {f"<td><div class='k'>Reconciliation Adj.</div><div class='v'>{fmt_money(recon_adjustment, currency=cur)}</div></td>" if abs(recon_adjustment) >= 0.01 else ''}
   </tr></table>
   <div class="foot">
     This statement is computer generated from the transaction records of {e(wallet.wallet_name or wallet.name)}

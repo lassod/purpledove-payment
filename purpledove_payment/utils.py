@@ -399,9 +399,21 @@ def reconcile_wallet_balances():
     for row in wallets:
         try:
             doc = frappe.get_doc("Virtual Wallet", row["name"])
+            before = flt(doc.balance or 0)
             result = doc.fetch_remote_balance(update=True)
             if result.get("success"):
                 ok += 1
+                after = flt(result.get("balance") or 0)
+                # Surface drift explicitly: a persistent gap between the local
+                # balance and the bank's figure means the payment log does not
+                # explain the full balance history (lost credits, missed
+                # webhooks, bank charges), which is what the wallet statement
+                # reports as its reconciliation adjustment.
+                if abs(after - before) >= 0.01:
+                    frappe.logger("wallet_reconciliation").info(
+                        f"Wallet '{row['name']}' balance reconciled: {before} -> {after} "
+                        f"(drift {flt(after - before, 2)})"
+                    )
             else:
                 fail += 1
                 frappe.log_error(

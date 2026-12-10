@@ -242,7 +242,7 @@ class VirtualPayment(Document):
         Verify the transaction PIN and save this payment as a DRAFT.
 
         No transfer happens here. The money only moves when a user with the
-        System Manager role submits the document (see on_submit -> execute_payment).
+        Finance Approver role submits the document (see on_submit -> execute_payment).
 
         Args:
             transaction_pin: PIN for transaction authorization
@@ -303,7 +303,7 @@ class VirtualPayment(Document):
                 "message": (
                     f"Payment authorized and saved as DRAFT for {fmt_money(flt(self.amount), currency='NGN')} "
                     f"from virtual wallet {payment_wallet}. "
-                    "It will only be executed when a System Manager submits it."
+                    "It will only be executed when a Finance Approver submits it."
                 ),
                 "wallet_used": payment_wallet,
                 "docstatus": self.docstatus
@@ -316,12 +316,21 @@ class VirtualPayment(Document):
                 "error": f"Authorization error: {str(e)}"
             }
 
+    def before_submit(self):
+        """Enforce approval even when custom permissions allow other roles to submit."""
+        if "Finance Approver" not in frappe.get_roles(frappe.session.user):
+            frappe.throw(
+                "Only a Finance Approver can submit this payment and release the funds.",
+                frappe.PermissionError,
+            )
+
     def on_submit(self):
         """
         Execute the actual transfer. This is the only path that moves money.
 
         Submit is restricted to roles with submit permission on this doctype
-        (System Manager). If the transfer fails, raising here rolls the whole
+        (Finance Approver), with an explicit role check in before_submit.
+        If the transfer fails, raising here rolls the whole
         submit back, so the document stays a Draft and can be retried.
         """
         if not self.virtual_wallet or not self.pin_verified_at:

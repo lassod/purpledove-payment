@@ -15,7 +15,7 @@ frappe.ui.form.on('Virtual Payment', {
         if (frm.doc.docstatus === 0 && frm.doc.pin_verified_at) {
             const verified_by = frm.doc.pin_verified_by || "";
             frm.dashboard.set_headline(
-                __("Authorized with PIN by {0} — awaiting approval. A System Manager must submit this payment for the transfer to go through.", [verified_by]),
+                __("Authorized with PIN by {0} — awaiting approval. A Finance Approver must submit this payment for the transfer to go through.", [verified_by]),
                 "orange"
             );
         }
@@ -373,7 +373,7 @@ frappe.ui.form.on('Virtual Payment', {
     },
 
     handle_authorization_success: function(frm, response) {
-        // The payment is now a DRAFT awaiting System Manager approval —
+        // The payment is now a DRAFT awaiting Finance Approver approval —
         // no transfer has happened yet.
         const success_dialog = new frappe.ui.Dialog({
             title: __("Payment Saved as Draft"),
@@ -387,7 +387,7 @@ frappe.ui.form.on('Virtual Payment', {
                         </div>
                         <div style="font-size: 16px; color: #666;">
                             ${__("Payment verified and saved as DRAFT.")}<br><br>
-                            ${__("No money has left the wallet yet. A System Manager must <b>submit</b> this payment for the transfer to go through.")}
+                            ${__("No money has left the wallet yet. A Finance Approver must <b>submit</b> this payment for the transfer to go through.")}
                         </div>
                     </div>
                 `

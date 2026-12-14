@@ -5,11 +5,12 @@ const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
 const source = readFileSync(
-    join(__dirname, "../public/js/payment_approval_notifications.js"),
+    process.env.PAYMENT_NOTIFICATION_SCRIPT ||
+        join(__dirname, "../public/js/payment_approval_notifications.js"),
     "utf8"
 );
 
-function desk(initialPayments = []) {
+function desk(initialPayments = [], options = {}) {
     const handlers = {};
     const timers = new Map();
     const alerts = [];
@@ -22,15 +23,21 @@ function desk(initialPayments = []) {
     runInNewContext(source, {
         document: {},
         console,
-        $: () => ({ on: (event, callback) => { handlers[event] = callback; } }),
+        $: () => ({
+            on: (event, callback) => { handlers[event] = callback; },
+            ready: (callback) => { handlers.document_ready = callback; },
+        }),
         __: (text, args = []) => text.replace(/\{(\d+)\}/g, (_, n) => args[n]),
         setTimeout: (callback) => { timers.set(++nextTimer, callback); return nextTimer; },
         clearTimeout: (id) => timers.delete(id),
         frappe: {
+            app: options.started ? {} : undefined,
             utils: { escape_html: escape },
             realtime: {
                 on: (event, callback) => { handlers[event] = callback; },
-                socket: { on: (event, callback) => { handlers[event] = callback; } },
+                socket: options.socket === false ? undefined : {
+                    on: (event, callback) => { handlers[event] = callback; },
+                },
             },
             call: async () => { calls++; return { message: { payments } }; },
             show_alert: (message, seconds, actions) => {
@@ -72,6 +79,31 @@ test("an empty queue produces no alert", async () => {
     app.handlers.app_ready();
     await app.flush();
     assert.equal(app.alerts.length, 0);
+});
+
+test("login reminders work without a realtime socket", async () => {
+    const app = desk([payment], { socket: false });
+    assert.doesNotThrow(() => app.handlers.app_ready());
+    await app.flush();
+    assert.equal(app.calls, 1);
+    assert.equal(app.alerts.length, 1);
+});
+
+test("loading the script after app_ready still checks pending payments", async () => {
+    const app = desk([payment], { started: true });
+    app.handlers.document_ready();
+    await app.flush();
+    assert.equal(app.calls, 1);
+    assert.equal(app.alerts.length, 1);
+});
+
+test("ready and app_ready do not initialize the notification check twice", async () => {
+    const app = desk([payment], { started: true });
+    app.handlers.app_ready();
+    await app.flush();
+    app.handlers.document_ready();
+    await app.flush();
+    assert.equal(app.calls, 1);
 });
 
 test("approving the last payment removes the reminder", async () => {

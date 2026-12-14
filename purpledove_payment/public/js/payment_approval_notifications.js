@@ -5,6 +5,7 @@
     let lastQueue;
     let loading = false;
     let reload = false;
+    let initialized = false;
 
     function showPayments(payments) {
         const signature = JSON.stringify(payments);
@@ -76,10 +77,21 @@
         timer = setTimeout(refresh, 300);
     }
 
-    $(document).on("app_ready", () => {
-        frappe.realtime.on("virtual_payment_approval_changed", scheduleRefresh);
-        // Recheck after reconnecting in case a payment changed while offline.
-        frappe.realtime.socket.on("connect", scheduleRefresh);
+    function initialize() {
+        if (initialized) return;
+        initialized = true;
+
+        // Login reminders must work even if realtime has been disabled.
+        if (frappe.realtime?.socket) {
+            frappe.realtime.on("virtual_payment_approval_changed", scheduleRefresh);
+            frappe.realtime.socket.on("connect", scheduleRefresh);
+        }
         scheduleRefresh();
+    }
+
+    $(document).on("app_ready", initialize);
+    $(document).ready(() => {
+        // app_ready may have fired before a late-loaded asset was evaluated.
+        if (frappe.app) initialize();
     });
 })();

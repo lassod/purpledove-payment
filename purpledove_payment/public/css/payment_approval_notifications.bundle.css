@@ -1,0 +1,91 @@
+.pd-payment-reminder {
+    position: fixed;
+    right: 24px;
+    bottom: 100px;
+    z-index: 1040;
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 24px;
+    gap: 12px;
+    width: 370px;
+    max-width: calc(100vw - 32px);
+    padding: 20px;
+    color: var(--text-color, #20252c);
+    background: var(--fg-color, #fff);
+    border: 1px solid var(--border-color, #e6e8ec);
+    border-left: 3px solid var(--primary, #a609b8);
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgb(20 26 40 / 14%);
+    box-sizing: border-box;
+}
+
+.pd-payment-reminder__icon {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    color: #a86c12;
+    background: var(--yellow-100, #fff5da);
+    border-radius: 10px;
+}
+
+.pd-payment-reminder__icon .icon {
+    fill: currentColor;
+    stroke: currentColor;
+}
+
+.pd-payment-reminder__title {
+    margin: 1px 0 6px;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 20px;
+}
+
+.pd-payment-reminder__message {
+    margin: 0 0 14px;
+    color: var(--text-muted, #626b78);
+    font-size: 13px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+}
+
+.pd-payment-reminder__review {
+    display: inline-flex;
+    align-items: center;
+    padding: 7px 12px;
+    font-weight: 500;
+    line-height: 18px;
+    text-decoration: none;
+}
+
+.pd-payment-reminder__close {
+    display: grid;
+    place-items: center;
+    align-self: start;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    color: var(--text-muted, #626b78);
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+.pd-payment-reminder__close:hover {
+    background: var(--control-bg, #f2f3f5);
+}
+
+.pd-payment-reminder__close:focus-visible,
+.pd-payment-reminder__review:focus-visible {
+    outline: 2px solid var(--primary, #a609b8);
+    outline-offset: 3px;
+}
+
+@media (max-width: 480px) {
+    .pd-payment-reminder {
+        right: 16px;
+        bottom: 92px;
+        padding: 16px;
+        gap: 10px;
+    }
+}

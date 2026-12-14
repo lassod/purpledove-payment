@@ -18,6 +18,8 @@ Deploy the complete updated `purpledove_payment` app, including:
 - `purpledove_payment/public/js/payment_approval_notifications.bundle.js`, the new bundle entry.
 - `purpledove_payment/public/js/payment_approval_notifications.js`, which now initializes even
   if loaded after `app_ready`, and does not require a realtime socket for login reminders.
+- `purpledove_payment/public/css/payment_approval_notifications.bundle.css`, the card's
+  responsive stylesheet, also registered in `app_include_css`.
 
 The versioned bundle prevents the one-year cache lifetime of the previous raw
 JavaScript URL from retaining old startup code after future deployments.
@@ -57,13 +59,25 @@ console.log([...document.scripts].map(s => s.src)
 
 Expect a URL like
 `/assets/purpledove_payment/dist/js/payment_approval_notifications.bundle.<hash>.js`.
-While authorized drafts remain awaiting approval, an **Action Required** alert
-should appear at the bottom right, with links to the pending payments. The
-notification bell also retains its entries. Existing read bell entries are not
-duplicated by logging in again.
+While authorized drafts remain awaiting approval, one **Action Required** card
+should appear at the bottom right. It summarizes the pending count and provides
+one Review payments action. Multiple payments from the same wallet are summarized
+in one sentence instead of repeating the message for each payment.
+
+The card appears on every login, even after the previous card was dismissed or
+the bell entries were read. It stays visible until dismissed or all pending work
+is addressed. Dismissing it hides the current card; unresolved work is checked
+again 30 minutes after the last reminder. An already-visible card is not stacked
+with another copy. A newly authorized payment can trigger an earlier reminder.
+Every repeat fetches the current approval queue first, so completed payments are
+excluded. Returning to a background tab also refreshes the queue and shows any
+overdue reminder. No dismissal state is persisted across logins.
+
+The notification bell retains its entries. Existing read bell entries are not
+duplicated by reminders or by logging in again.
 
 ## Local validation
 
-The asset build succeeded, all 10 browser behavior tests passed for both the
+The asset build succeeded, all 20 reminder behavior tests passed for both the
 source and compiled bundle, and all 12 backend notification tests passed.
 The live deployment has not been changed or verified by these local checks.

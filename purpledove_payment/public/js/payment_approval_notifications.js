@@ -1,97 +1,186 @@
 /* global frappe, __, $ */
 (() => {
-    let alert;
-    let timer;
-    let lastQueue;
+    const SINGLETON = "purpledove_payment_approval_reminder";
+    const CARD_ID = "pd-payment-approval-reminder";
+    const REMINDER_INTERVAL = 30 * 60 * 1000;
+    if (frappe[SINGLETON]) return;
+
+    let card;
+    let refreshTimer;
+    let reminderTimer;
+    let scheduledForce = false;
     let loading = false;
-    let reload = false;
+    let refreshAgain = false;
+    let forceAgain = false;
     let initialized = false;
+    let nextReminderAt = 0;
+    let knownPayments = new Set();
+    let currentPayments = [];
+    let renderedQueue;
 
-    function showPayments(payments) {
-        const signature = JSON.stringify(payments);
-        if (signature === lastQueue) return;
-        lastQueue = signature;
-        if (alert) alert.remove();
-        if (!payments.length) return;
-
-        const escape = frappe.utils.escape_html;
-        const messages = payments.slice(0, 5).map((payment) => {
-            const url = `/app/virtual-payment/${encodeURIComponent(payment.name)}`;
-            const message = __("{0} has submitted a Payment, awaiting your approval", [
-                payment.wallet_name,
-            ]);
-            return `<div class="mb-2"><a href="${url}">${escape(message)}</a></div>`;
-        });
-        if (payments.length > 5) {
-            messages.push(`<div>${escape(__("{0} more payments awaiting approval", [payments.length - 5]))}</div>`);
-        }
-        messages.push(
-            `<a href="/app/virtual-payment" data-action="view-payments">${escape(__("View pending payments ({0})", [payments.length]))}</a>`
-        );
-        // Frappe's standard Desk alerts appear at the bottom right.
-        alert = frappe.show_alert(
-            {
-                message: __("Action Required"),
-                subtitle: messages.join(""),
-                indicator: "orange",
-            },
-            30,
-            {
-                "view-payments": (event) => {
-                    event.preventDefault();
-                    frappe.set_route("List", "Virtual Payment", {
-                        docstatus: 0,
-                        pin_verified_at: ["is", "set"],
-                        virtual_wallet: ["is", "set"],
-                    });
-                },
-            }
-        );
+    function removeCard() {
+        $(`#${CARD_ID}`).remove();
+        card = null;
+        renderedQueue = null;
     }
 
-    async function refresh() {
+    function summary(payments) {
+        const wallets = [...new Set(payments.map((payment) => payment.wallet_name))];
+        if (payments.length === 1) {
+            return __("{0} has submitted a Payment, awaiting your approval", [wallets[0]]);
+        }
+        if (wallets.length === 1) {
+            return __("{0} has {1} payments awaiting your approval.", [wallets[0], payments.length]);
+        }
+        return __("You have {0} payments from {1} wallets awaiting approval.", [
+            payments.length, wallets.length,
+        ]);
+    }
+
+    function renderCard(payments) {
+        // A fixed DOM id and shared controller keep raw/bundled asset loads
+        // and repeated Desk startup events from stacking duplicate reminders.
+        removeCard();
+        const escape = frappe.utils.escape_html;
+        const label = payments.length === 1 ? __("Review payment") : __("Review payments");
+        const href = payments.length === 1
+            ? `/app/virtual-payment/${encodeURIComponent(payments[0].name)}`
+            : "/app/virtual-payment";
+        card = $(`
+            <aside id="${CARD_ID}" class="pd-payment-reminder" role="status"
+                aria-live="polite" aria-atomic="true" aria-labelledby="pd-payment-reminder-title">
+                <div class="pd-payment-reminder__icon" aria-hidden="true">
+                    ${frappe.utils.icon("solid-warning", "md")}
+                </div>
+                <div class="pd-payment-reminder__content">
+                    <div id="pd-payment-reminder-title" class="pd-payment-reminder__title">
+                        ${escape(__("Action Required"))}
+                    </div>
+                    <p class="pd-payment-reminder__message">${escape(summary(payments))}</p>
+                    <a href="${href}" class="btn btn-primary btn-sm pd-payment-reminder__review"
+                        data-action="review-payments">${escape(label)}</a>
+                </div>
+                <button type="button" class="pd-payment-reminder__close"
+                    data-action="dismiss-reminder" aria-label="${escape(__("Dismiss reminder"))}">
+                    ${frappe.utils.icon("close", "sm")}
+                </button>
+            </aside>
+        `);
+        card.on("click", '[data-action="dismiss-reminder"]', () => removeCard());
+        card.on("click", '[data-action="review-payments"]', (event) => {
+            event.preventDefault();
+            if (currentPayments.length === 1) {
+                frappe.set_route("Form", "Virtual Payment", currentPayments[0].name);
+            } else {
+                frappe.set_route("List", "Virtual Payment", {
+                    docstatus: 0,
+                    pin_verified_at: ["is", "set"],
+                    virtual_wallet: ["is", "set"],
+                });
+            }
+        });
+        card.appendTo(document.body);
+        renderedQueue = JSON.stringify(payments);
+    }
+
+    function scheduleReminder() {
+        clearTimeout(reminderTimer);
+        const delay = nextReminderAt
+            ? Math.max(1000, nextReminderAt - Date.now())
+            : REMINDER_INTERVAL;
+        reminderTimer = setTimeout(() => refresh(true), delay);
+    }
+
+    function showPayments(payments, force) {
+        const now = Date.now();
+        const hasNewPayment = payments.some((payment) => !knownPayments.has(payment.name));
+        const due = !nextReminderAt || now >= nextReminderAt;
+        currentPayments = payments;
+        knownPayments = new Set(payments.map((payment) => payment.name));
+
+        if (!payments.length) {
+            removeCard();
+            nextReminderAt = 0;
+        } else if (force || hasNewPayment || due) {
+            if (!card || renderedQueue !== JSON.stringify(payments)) renderCard(payments);
+            nextReminderAt = now + REMINDER_INTERVAL;
+        } else if (card && renderedQueue !== JSON.stringify(payments)) {
+            renderCard(payments);
+        }
+        scheduleReminder();
+    }
+
+    async function refresh(force = false) {
+        if (frappe.session?.user === "Guest") {
+            removeCard();
+            knownPayments.clear();
+            nextReminderAt = 0;
+            clearTimeout(reminderTimer);
+            return;
+        }
         if (loading) {
-            reload = true;
+            refreshAgain = true;
+            forceAgain ||= force;
             return;
         }
         loading = true;
+        const requestUser = frappe.session?.user;
         try {
             const response = await frappe.call({
                 method: "purpledove_payment.payment_notifications.get_pending_payment_notifications",
                 type: "POST",
             });
-            showPayments(response.message.payments);
+            if (requestUser !== frappe.session?.user) {
+                scheduleRefresh(true);
+                return;
+            }
+            if (!Array.isArray(response.message?.payments)) {
+                throw new Error("Invalid payment approval notification response");
+            }
+            showPayments(response.message.payments, force);
         } catch (error) {
             console.error("Unable to load payment approval notifications", error);
+            clearTimeout(reminderTimer);
+            reminderTimer = setTimeout(() => refresh(force), 60 * 1000);
         } finally {
             loading = false;
-            if (reload) {
-                reload = false;
-                scheduleRefresh();
+            if (refreshAgain) {
+                const forceNext = forceAgain;
+                refreshAgain = forceAgain = false;
+                scheduleRefresh(forceNext);
             }
         }
     }
 
-    function scheduleRefresh() {
-        clearTimeout(timer);
-        timer = setTimeout(refresh, 300);
+    function scheduleRefresh(force = false) {
+        scheduledForce ||= force;
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+            const forceNext = scheduledForce;
+            scheduledForce = false;
+            return refresh(forceNext);
+        }, 300);
     }
 
     function initialize() {
-        if (initialized) return;
-        initialized = true;
-
-        // Login reminders must work even if realtime has been disabled.
-        if (frappe.realtime?.socket) {
-            frappe.realtime.on("virtual_payment_approval_changed", scheduleRefresh);
-            frappe.realtime.socket.on("connect", scheduleRefresh);
+        if (!initialized) {
+            initialized = true;
+            if (frappe.realtime?.socket) {
+                frappe.realtime.on("virtual_payment_approval_changed", () => scheduleRefresh());
+                frappe.realtime.socket.on("connect", () => scheduleRefresh());
+            }
+            $(document).on("visibilitychange", () => {
+                if (document.visibilityState === "visible") scheduleRefresh();
+            });
         }
-        scheduleRefresh();
+        // Every Desk login/startup shows pending work again, even if the user
+        // dismissed it earlier or has read the corresponding bell entries.
+        scheduleRefresh(true);
     }
 
+    frappe[SINGLETON] = { refresh: () => scheduleRefresh(true) };
     $(document).on("app_ready", initialize);
     $(document).ready(() => {
-        // app_ready may have fired before a late-loaded asset was evaluated.
-        if (frappe.app) initialize();
+        if (frappe.app && !initialized) initialize();
     });
 })();

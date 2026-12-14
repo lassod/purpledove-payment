@@ -18,6 +18,8 @@ function desk(initialPayments = [], options = {}) {
     const cards = [];
     const routes = [];
     const errors = [];
+    const nativeAlerts = [];
+    let legacyRemoved = false;
     let now = Date.parse("2026-12-14T12:00:00Z");
     let payments = initialPayments;
     let failure;
@@ -27,6 +29,13 @@ function desk(initialPayments = [], options = {}) {
     const escape = (value) => String(value).replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
     function $(target) {
+        if (target === "#alert-container .desk-alert") {
+            return { has: (selector) => {
+                assert.equal(selector, '[data-action="view-payments"]');
+                return { remove: () => { legacyRemoved = true; } };
+            } };
+        }
+        if (target === "<div>") return { remove() {} };
         if (target === document) {
             return {
                 on: (event, callback) => { handlers[event] = callback; },
@@ -46,6 +55,7 @@ function desk(initialPayments = [], options = {}) {
     }
     const context = {
         document,
+        window: { addEventListener: (event, callback) => { handlers[event] = callback; } },
         console: { error: (...args) => errors.push(args) },
         $,
         __: (text, args = []) => text.replace(/\{(\d+)\}/g, (_, n) => args[n]),
@@ -74,12 +84,15 @@ function desk(initialPayments = [], options = {}) {
                 return { message: { payments } };
             },
             set_route: (...args) => routes.push(args),
+            show_alert: (...args) => { nativeAlerts.push(args); return { remove() {} }; },
         },
     };
     const load = () => runInNewContext(source, context);
     load();
     const app = {
-        cards, routes, handlers, errors, document,
+        cards, routes, handlers, errors, document, nativeAlerts,
+        get legacyRemoved() { return legacyRemoved; },
+        nativeAlert: (...args) => context.frappe.show_alert(...args),
         get calls() { return calls; },
         get visible() { return cards.filter((card) => !card.removed); },
         get reminderTimers() { return [...timers.values()].filter((t) => t.at - now > 1000); },
@@ -208,6 +221,45 @@ test("a fresh page login has no dismissal state carried from the previous page",
     const next = desk([payment]);
     await next.start();
     assert.equal(next.visible.length, 1);
+});
+
+test("restoring a cached browser page always shows pending approvals again", async () => {
+    const app = desk([payment], { started: true });
+    await app.start();
+    app.dismiss();
+    app.handlers.pageshow({ persisted: true });
+    await app.advance(300);
+    assert.equal(app.visible.length, 1);
+});
+
+test("existing legacy payment cards are removed when the new reminder starts", async () => {
+    const app = desk([payment]);
+    await app.start();
+    assert.equal(app.legacyRemoved, true);
+    assert.equal(app.visible.length, 1);
+});
+
+test("legacy payment alerts are redirected instead of stacking native cards", async () => {
+    const app = desk(threePayments);
+    await app.start();
+    const legacy = { message: "Action Required", subtitle:
+        '<a href="/app/virtual-payment" data-action="view-payments">View pending payments (3)</a>' };
+    const placeholder = app.nativeAlert(legacy, 30);
+    placeholder.remove();
+    app.nativeAlert(legacy, 30);
+    await app.advance(300);
+    assert.equal(app.nativeAlerts.length, 0);
+    assert.equal(app.visible.length, 1);
+    assert.equal(app.cards.length, 1);
+});
+
+test("other Desk alerts retain their original behavior", async () => {
+    const app = desk([payment]);
+    const message = { message: "Saved", subtitle: "Your document was saved" };
+    app.nativeAlert(message, 7);
+    assert.equal(app.nativeAlerts.length, 1);
+    assert.equal(app.nativeAlerts[0][0], message);
+    assert.equal(app.nativeAlerts[0][1], 7);
 });
 
 test("loading both raw and bundled scripts creates only one controller and timer", async () => {

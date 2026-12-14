@@ -18,6 +18,11 @@
     let currentPayments = [];
     let renderedQueue;
 
+    function removeLegacyCards() {
+        // Match only our previous payment-reminder action, not other Desk alerts.
+        $("#alert-container .desk-alert").has('[data-action="view-payments"]').remove();
+    }
+
     function removeCard() {
         $(`#${CARD_ID}`).remove();
         card = null;
@@ -92,6 +97,7 @@
     }
 
     function showPayments(payments, force) {
+        removeLegacyCards();
         const now = Date.now();
         const hasNewPayment = payments.some((payment) => !knownPayments.has(payment.name));
         const due = !nextReminderAt || now >= nextReminderAt;
@@ -163,6 +169,7 @@
     }
 
     function initialize() {
+        removeLegacyCards();
         if (!initialized) {
             initialized = true;
             if (frappe.realtime?.socket) {
@@ -179,8 +186,26 @@
     }
 
     frappe[SINGLETON] = { refresh: () => scheduleRefresh(true) };
+    // An old raw asset or Client Script can still be present alongside the new
+    // bundle. Redirect its payment alerts through this one controller.
+    const originalShowAlert = frappe.show_alert;
+    if (typeof originalShowAlert === "function") {
+        frappe.show_alert = function (message, ...args) {
+            const subtitle = message && typeof message === "object" ? message.subtitle : null;
+            if (typeof subtitle === "string"
+                && subtitle.includes('data-action="view-payments"')
+                && subtitle.includes("/app/virtual-payment")) {
+                scheduleRefresh();
+                return $("<div>");
+            }
+            return originalShowAlert.call(this, message, ...args);
+        };
+    }
     $(document).on("app_ready", initialize);
     $(document).ready(() => {
         if (frappe.app && !initialized) initialize();
+    });
+    window.addEventListener("pageshow", (event) => {
+        if (event.persisted && frappe.app) initialize();
     });
 })();

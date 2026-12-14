@@ -77,7 +77,7 @@ after_migrate = [
 # Uninstallation
 # ------------
 
-# before_uninstall = "purpledove_payment.uninstall.before_uninstall"
+before_uninstall = "purpledove_payment.notification_assets.remove_notification_assets"
 # after_uninstall = "purpledove_payment.uninstall.after_uninstall"
 
 # Integration Setup

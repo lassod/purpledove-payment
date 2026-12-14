@@ -4,3 +4,4 @@
 purpledove_payment.patches.finance_approver_virtual_payment
 purpledove_payment.patches.virtual_payment_status
 purpledove_payment.patches.wallet_statement_submitted_transfers
+purpledove_payment.patches.register_notification_assets

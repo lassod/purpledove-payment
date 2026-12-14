@@ -120,6 +120,25 @@ class TestVirtualPayment(TestCase):
         self.assertEqual(manager["create"], 1)
         self.assertEqual(manager["write"], 1)
 
+    def test_display_status_follows_document_lifecycle_without_releasing_funds(self):
+        self.payment.status = "Submitted"
+        self.payment.validate()
+        self.assertEqual(self.payment.status, "Draft")
+
+        # PIN authorization is still a draft awaiting the approver's submit.
+        self.payment.pin_verified_at = datetime(2026, 12, 14, 12)
+        self.payment.validate()
+        self.assertEqual(self.payment.status, "Draft")
+
+        self.payment.docstatus = 1
+        self.payment.validate()
+        self.assertEqual(self.payment.status, "Submitted")
+
+        self.payment.docstatus = 2
+        self.payment.before_cancel()
+        self.assertEqual(self.payment.status, "Cancelled")
+        self.payment.execute_payment.assert_not_called()
+
 
 class TestVirtualPaymentApprovalMigration(TestCase):
     def setUp(self):

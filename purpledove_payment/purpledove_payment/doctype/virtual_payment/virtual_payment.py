@@ -33,6 +33,13 @@ class VirtualPayment(Document):
         """Initialize the VirtualPayment document"""
         super().__init__(*args, **kwargs)
 
+    def validate(self):
+        # docstatus remains the source of truth; this field is for display/filtering.
+        self.status = "Submitted" if self.docstatus == 1 else "Draft"
+
+    def before_cancel(self):
+        self.status = "Cancelled"
+
     def _get_base_url(self):
         """Resolve the BuyPower MFB base URL (configurable per-site)."""
         base = (

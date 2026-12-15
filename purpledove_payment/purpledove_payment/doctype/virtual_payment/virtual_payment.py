@@ -433,6 +433,20 @@ class VirtualPayment(Document):
                     title="VirtualPayment History Error",
                 )
 
+        # Authorization now only saves a draft. The initiating user needs a
+        # separate confirmation when the Finance Approver actually releases
+        # the funds, including the balance after this successful transfer.
+        try:
+            from purpledove_payment.payment_notifications import notify_payment_success
+
+            notify_payment_success(self, payment_amount, new_balance)
+        except Exception:
+            # Notification delivery must not fail an already completed transfer.
+            frappe.log_error(
+                message=f"Could not send payment success notification for {self.name}",
+                title="VirtualPayment Success Notification Error",
+            )
+
         return {
             "success": True,
             "message": (

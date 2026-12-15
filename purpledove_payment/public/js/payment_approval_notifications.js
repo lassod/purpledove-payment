@@ -176,6 +176,17 @@
                 frappe.realtime.on("virtual_payment_approval_changed", () => scheduleRefresh());
                 frappe.realtime.socket.on("connect", () => scheduleRefresh());
             }
+            if (typeof frappe.realtime?.on === "function") {
+                frappe.realtime.on("virtual_payment_payment_success", (data) => {
+                    const title = frappe.utils.escape_html(data?.title || __("Payment Successful"));
+                    const message = frappe.utils.escape_html(data?.message || "");
+                    if (!message) return;
+                    frappe.show_alert({
+                        message: `<b>${title}</b><br>${message}`,
+                        indicator: "green",
+                    }, 10);
+                });
+            }
             $(document).on("visibilitychange", () => {
                 if (document.visibilityState === "visible") scheduleRefresh();
             });

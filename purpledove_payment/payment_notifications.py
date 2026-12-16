@@ -96,13 +96,21 @@ def notify_payment_success(payment, amount, new_balance):
             title=f"Payment Success Notification Error: {payment.name}",
         )
 
-    # Show the confirmation to both the initiator and the Finance Approver who
-    # submitted it. The targeted event runs only after the successful submit
-    # commits, and a shared session receives it just once.
-    recipients = {user}
+    # The user performing the submit gets the confirmation inside the submit
+    # response itself. Server messages travel with the HTTP reply, so the
+    # popup no longer depends on socket.io being up on the server.
     submitter = frappe.session.user
-    if submitter and submitter != "Guest":
-        recipients.add(submitter)
+    submitter_notified_via_response = bool(submitter and submitter != "Guest")
+    if submitter_notified_via_response:
+        frappe.msgprint(message, title=title, indicator="green", alert=True)
+
+    # Everyone else (e.g. the initiator watching on another device) is told
+    # through the targeted realtime event, which fires only after the
+    # successful submit commits. The submitter is excluded to avoid the same
+    # toast being delivered twice to one browser session.
+    recipients = {user}
+    if submitter_notified_via_response:
+        recipients.discard(submitter)
     for recipient in recipients:
         frappe.publish_realtime(
             PAYMENT_SUCCESS_EVENT,

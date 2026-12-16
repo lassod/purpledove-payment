@@ -149,3 +149,69 @@ class TestPaymentNotifications(TestCase):
             self.get_all.call_args.kwargs["filters"],
             {"name": ["in", ["approver@example.com"]], "enabled": 1, "user_type": "System User"},
         )
+
+    # --- payment success popup -------------------------------------------------
+
+    def _stub_money(self):
+        patch.object(
+            frappe.utils, "fmt_money", side_effect=lambda v, currency=None: f"₦{v:,.2f}"
+        ).start()
+
+    def test_submitter_gets_success_popup_in_submit_response_without_socketio(self):
+        self._stub_money()
+        msgprint = patch.object(frappe, "msgprint").start()
+
+        notifications.notify_payment_success(self.payment, 500.0, 1500.0)
+
+        args, kwargs = msgprint.call_args
+        self.assertEqual(
+            args[0],
+            "₦500.00 was paid from Main Wallet. Current wallet balance: ₦1,500.00.",
+        )
+        self.assertEqual(kwargs["title"], "Payment Successful")
+        self.assertTrue(kwargs["alert"])
+        self.assertEqual(kwargs["indicator"], "green")
+        # The submitting session already got the HTTP popup, so realtime is
+        # reserved for the initiator (a different user here).
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.kwargs["user"], "maker@example.com")
+
+    def test_initiator_watching_elsewhere_is_told_via_realtime_after_commit(self):
+        self._stub_money()
+        patch.object(frappe, "msgprint").start()
+
+        notifications.notify_payment_success(self.payment, 500.0, 1500.0)
+
+        self.publish.assert_called_once_with(
+            notifications.PAYMENT_SUCCESS_EVENT,
+            {
+                "title": "Payment Successful",
+                "message": "₦500.00 was paid from Main Wallet. Current wallet balance: ₦1,500.00.",
+                "payment": "payment-123",
+            },
+            user="maker@example.com",
+            after_commit=True,
+        )
+
+    def test_approver_who_authorized_the_payment_receives_the_popup_once(self):
+        self.payment.pin_verified_by = "approver@example.com"
+        self._stub_money()
+        msgprint = patch.object(frappe, "msgprint").start()
+
+        notifications.notify_payment_success(self.payment, 500.0, 1500.0)
+
+        msgprint.assert_called_once()
+        self.publish.assert_not_called()
+
+    def test_success_flow_is_silent_for_guest_initiator_without_submitter(self):
+        self.payment.pin_verified_by = None
+        self.payment.owner = "Guest"
+        frappe.session.user = "Guest"
+        self._stub_money()
+        msgprint = patch.object(frappe, "msgprint").start()
+
+        notifications.notify_payment_success(self.payment, 500.0, 1500.0)
+
+        msgprint.assert_not_called()
+        self.publish.assert_not_called()
+        self.get_doc.assert_not_called()
